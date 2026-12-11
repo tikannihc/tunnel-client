@@ -54,6 +54,8 @@ type ProtocolObservation struct {
 	nextCursor             [sha256.Size]byte
 	hasNextCursor          bool
 	seenCursors            map[[sha256.Size]byte]struct{}
+	httpSessionID           string
+	httpSessionEpoch        uint64
 }
 
 type protocolObservationToken struct {
@@ -64,6 +66,7 @@ type protocolObservationToken struct {
 	method              string
 	protocolVersion     string
 	acceptPage          bool
+	sessionEpoch        uint64
 }
 
 // NewProtocolObservation constructs the passive main-channel health provider.
@@ -107,6 +110,11 @@ func (o *ProtocolObservation) Snapshot(_ time.Time) healthstate.ComponentSnapsho
 		details.ServerDiscover = &discover
 	}
 	details.ToolsList.ToolNames = append([]string{}, details.ToolsList.ToolNames...)
+	if details.HTTPSession != nil {
+		session := *details.HTTPSession
+		session.ObservedAt = copyObservationTime(session.ObservedAt)
+		details.HTTPSession = &session
+	}
 	details.Initialize.ObservedAt = copyObservationTime(details.Initialize.ObservedAt)
 	details.ToolsList.ObservedAt = copyObservationTime(details.ToolsList.ObservedAt)
 	snapshot := healthstate.ComponentSnapshot{
