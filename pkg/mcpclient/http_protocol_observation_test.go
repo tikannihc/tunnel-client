@@ -41,13 +41,14 @@ type httpObservationTestConnection struct {
 	mu       sync.Mutex
 	response jsonrpc.Message
 	written  jsonrpc.Message
+	responseHeaders http.Header
 }
 
 func (c *httpObservationTestConnection) Write(_ context.Context, _ http.Header, msg jsonrpc.Message) (ForwardingWriteResult, error) {
 	c.mu.Lock()
 	c.written = msg
 	c.mu.Unlock()
-	return ForwardingWriteResult{StatusCode: http.StatusOK}, nil
+	return ForwardingWriteResult{StatusCode: http.StatusOK, ResponseHeaders: c.responseHeaders}, nil
 }
 
 func (c *httpObservationTestConnection) Read(context.Context) (jsonrpc.Message, error) {
@@ -197,4 +198,66 @@ func TestHTTPProtocolObservationToolsListAcrossLogicalConnections(t *testing.T) 
 	require.True(t, details.ToolsList.OK)
 	require.True(t, details.ToolsList.Complete)
 	require.Equal(t, []string{"echo"}, details.ToolsList.ToolNames)
+}
+
+
+func TestHTTPProtocolObservationTracksSessionContinuityWithoutExposingID(t *testing.T) {
+	t.Parallel()
+
+	initializeID, err := jsonrpc.MakeID("initialize-session")
+	require.NoError(t, err)
+	toolsID, err := jsonrpc.MakeID("tools-session")
+	require.NoError(t, err)
+	initializeConn := &httpObservationTestConnection{
+		response: &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
+		responseHeaders: http.Header{HeaderSessionID: []string{"session-secret-value"}},
+	}
+	toolsConn := &httpObservationTestConnection{
+		response: &jsonrpc.Response{ID: toolsID, Result: []byte(`{"tools":[{"name":"echo"}]}`)},
+	}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{initializeConn, toolsConn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	first, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = first.Write(context.Background(), nil, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
+	require.NoError(t, err)
+	_, err = first.Read(context.Background())
+	require.NoError(t, err)
+
+	second, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = second.Write(context.Background(), http.Header{HeaderSessionID: []string{"session-secret-value"}}, &jsonrpc.Request{ID: toolsID, Method: "tools/list"})
+	require.NoError(t, err)
+	_, err = second.Read(context.Background())
+	require.NoError(t, err)
+
+	details := observationDetails(observation)
+	require.NotNil(t, details.HTTPSession)
+	require.Equal(t, "continued", details.HTTPSession.State)
+	encoded, err := json.Marshal(details)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "session-secret-value")
+}
+
+func TestHTTPProtocolObservationRejectsMismatchedSessionHeaders(t *testing.T) {
+	t.Parallel()
+
+	initializeID, err := jsonrpc.MakeID("initialize-session-mismatch")
+	require.NoError(t, err)
+	conn := &httpObservationTestConnection{
+		response: &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
+		responseHeaders: http.Header{HeaderSessionID: []string{"response-session"}},
+	}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	forwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = forwardingConn.Write(context.Background(), http.Header{HeaderSessionID: []string{"request-session"}}, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
+	require.NoError(t, err)
+	_, err = forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+	require.False(t, observationDetails(observation).Initialize.OK)
+	require.Equal(t, "mismatch", observationDetails(observation).HTTPSession.State)
 }
