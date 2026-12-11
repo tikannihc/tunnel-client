@@ -1,0 +1,162 @@
+package mcpclient
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/stretchr/testify/require"
+
+	"github.com/openai/tunnel-client/pkg/healthstate"
+	"github.com/openai/tunnel-client/pkg/runtimeconfig"
+)
+
+type httpObservationTestTransport struct {
+	mu       sync.Mutex
+	conns    []*httpObservationTestConnection
+	connects int
+	status   int
+	termErr  error
+}
+
+func (t *httpObservationTestTransport) Connect(context.Context) (ForwardingConnection, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	index := t.connects
+	t.connects++
+	if index >= len(t.conns) {
+		return nil, nil
+	}
+	return t.conns[index], nil
+}
+
+func (t *httpObservationTestTransport) TerminateSession(context.Context, http.Header) (int, http.Header, error) {
+	return t.status, make(http.Header), t.termErr
+}
+
+type httpObservationTestConnection struct {
+	mu       sync.Mutex
+	response jsonrpc.Message
+	written  jsonrpc.Message
+}
+
+func (c *httpObservationTestConnection) Write(_ context.Context, _ http.Header, msg jsonrpc.Message) (ForwardingWriteResult, error) {
+	c.mu.Lock()
+	c.written = msg
+	c.mu.Unlock()
+	return ForwardingWriteResult{StatusCode: http.StatusOK}, nil
+}
+
+func (c *httpObservationTestConnection) Read(context.Context) (jsonrpc.Message, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.response, nil
+}
+
+func (c *httpObservationTestConnection) Close() error { return nil }
+
+func newHTTPObservationFixture(t *testing.T, base *httpObservationTestTransport) (*ProtocolObservation, ForwardingTransport) {
+	t.Helper()
+	observation := NewProtocolObservation(&runtimeconfig.MCPConfig{TransportKind: runtimeconfig.MCPTransportHTTPStreamable}, nil)
+	transport := ObserveHTTPStreamableForwardingTransport(base, observation)
+	return observation, transport
+}
+
+func TestHTTPProtocolObservationInitialize(t *testing.T) {
+	t.Parallel()
+
+	id, err := jsonrpc.MakeID("http-initialize")
+	require.NoError(t, err)
+	conn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: id, Result: []byte(observedInitializeFixture),
+	}}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	forwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: id, Method: "initialize"})
+	require.NoError(t, err)
+	message, err := forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, message)
+
+	snapshot := observation.Snapshot(time.Now())
+	require.Equal(t, healthstate.StatusOK, snapshot.Status)
+	details := snapshot.Details.(healthstate.MCPDetails)
+	require.True(t, details.Initialize.OK)
+	require.Equal(t, "receipt-fixture", details.Initialize.ServerName)
+	require.Equal(t, "same_runtime", details.Evidence)
+}
+
+func TestHTTPProtocolObservationIgnoresMismatchedResponseID(t *testing.T) {
+	t.Parallel()
+
+	requestID, err := jsonrpc.MakeID("request")
+	require.NoError(t, err)
+	responseID, err := jsonrpc.MakeID("different")
+	require.NoError(t, err)
+	conn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: responseID, Result: []byte(observedInitializeFixture),
+	}}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	forwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: requestID, Method: "initialize"})
+	require.NoError(t, err)
+	_, err = forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+	require.False(t, observationDetails(observation).Initialize.OK)
+}
+
+func TestHTTPProtocolObservationDoesNotSerializeConnections(t *testing.T) {
+	t.Parallel()
+
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{
+		{}, {},
+	}}
+	_, transport := newHTTPObservationFixture(t, base)
+	first, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	second, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.NotNil(t, second)
+	require.Equal(t, 2, base.connects, "HTTP logical connections must not share a serialization slot")
+}
+
+func TestHTTPProtocolObservationSessionTermination(t *testing.T) {
+	t.Parallel()
+
+	base := &httpObservationTestTransport{status: http.StatusNoContent}
+	observation, transport := newHTTPObservationFixture(t, base)
+	generation := observation.generation()
+	observationInitialize(t, observation, generation)
+
+	terminator, ok := transport.(SessionTerminatingTransport)
+	require.True(t, ok)
+	status, _, err := terminator.TerminateSession(context.Background(), make(http.Header))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, status)
+	require.Equal(t, "closed", observation.Snapshot(timeNowForHTTPObservationTest()).State)
+	require.False(t, observationDetails(observation).Initialize.OK)
+}
+
+func TestHTTPProtocolObservationSessionTerminationFailure(t *testing.T) {
+	t.Parallel()
+
+	base := &httpObservationTestTransport{status: http.StatusBadGateway}
+	observation, transport := newHTTPObservationFixture(t, base)
+	terminator, ok := transport.(SessionTerminatingTransport)
+	require.True(t, ok)
+	_, _, err := terminator.TerminateSession(context.Background(), make(http.Header))
+	require.NoError(t, err)
+	snapshot := observation.Snapshot(timeNowForHTTPObservationTest())
+	require.Equal(t, healthstate.StatusDegraded, snapshot.Status)
+	require.Equal(t, "session_termination_failed", snapshot.ReasonCode)
+}
