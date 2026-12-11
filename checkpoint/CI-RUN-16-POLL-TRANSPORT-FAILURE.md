@@ -122,3 +122,66 @@ The test-only fixture correction remains commit `8c479e3179e88d7f26664cc16d49b75
 ### Next verification
 
 Use the already selected Linux/Codespaces review runtime to run `go test ./...` and `go test -race ./...` (and capture exact output). Keep the current test-only scope; do not alter production transport behavior or Termux system permissions.
+
+
+## P1 production-service contract review — 2026-12-11
+
+Review scope: read-only inspection of the client protocol document, OpenAPI contract, client implementation, and test mock on `work/http-protocol-observation-v0.0.22`. No production-service source or runtime was changed.
+
+### FR-RSP-01 — Ambiguous Response Delivery and Server-side Idempotency
+
+**Client-side behavior confirmed:**
+
+- `PostResponse` constructs the response using the original command `request_id` in the JSON body and original `shard_token` in `X-Tunnel-Shard-Token`.
+- The request body and correlation headers are preserved across retries. Default response retry attempts: 3.
+- Terminal JSON-RPC response POSTs retry transport failures and HTTP 408, 429, 502, 503, and 504. Other 4xx statuses are not retried. 429/503 may use `Retry-After`.
+- Notification POSTs have a narrower rule: after the request has been written, a transport failure is ambiguous and is not retried.
+- HTTP 200 is accepted. HTTP 404 returns nil to the caller and is recorded as `already_fulfilled_or_unknown`; the client does not replay MCP execution.
+
+**Published contract evidence:**
+
+- `docs/protocol.md` says 404 may mean the request was already fulfilled or is no longer pending, and says not to replay the MCP operation.
+- `docs/openapi.json` defines response POST 404 as `pending_request_not_found`. Its error-code description groups already processed, expired, and never-existing requests under that code.
+- The successful response body is an acknowledgement with `status: "ok"`.
+
+**Unresolved production semantics:**
+
+The published client contract does not specify whether a repeated identical response POST after an accepted-but-unacknowledged first POST returns the original acknowledgement, returns 404, or can cause duplicate response delivery. It does not establish server-side deduplication or exactly-once behavior. No authoritative tunnel-service handler/implementation or server integration test was available in the accessible evidence for this review.
+
+**Status: OPEN.** Client retry behavior is understood; production idempotency/deduplication is not verified. Do not change retry logic or claim exactly-once behavior.
+
+### FR-POLL-01 — Ambiguous Command Delivery on Truncated Poll Response
+
+**Client-side behavior confirmed:**
+
+- For HTTP 200, `Poll` calls `decodeCommands`.
+- `decodeCommands` reads the complete body with `io.ReadAll` before JSON unmarshalling. A read failure returns `nil` commands and an error; partial bytes are not decoded or enqueued.
+- EOF, unexpected EOF, and network read failures are treated as failed route observations. The caller receives no commands from that failed body.
+- OpenAPI says a 200 response contains every command the client must process and 204 means no commands.
+
+**Mock limitation:**
+
+The test mock marks a scripted command as delivered before writing its poll envelope. Once marked delivered, the mock waits for its response and does not redeliver that command on another poll. This is mock behavior only and is not evidence of production queue semantics.
+
+**Unresolved production semantics:**
+
+Neither the inspected OpenAPI contract nor `docs/protocol.md` defines durable redelivery, visibility timeout, or acknowledgment behavior when the client loses the connection or receives a truncated 200 body after the service has begun delivering commands. The client correctly avoids partial enqueue, but the contract does not establish whether the command remains available for a later poll.
+
+**Status: OPEN.** Production redelivery/acknowledgment semantics remain unverified. Do not claim at-least-once delivery or durable redelivery from the mock.
+
+### Evidence references
+
+- [Client response and poll implementation](https://github.com/tikannihc/tunnel-client/blob/work/http-protocol-observation-v0.0.22/pkg/controlplane/internal/tunnel_service_client.go#L612-L770)
+- [Client Poll and full-body decode](https://github.com/tikannihc/tunnel-client/blob/work/http-protocol-observation-v0.0.22/pkg/controlplane/internal/tunnel_service_client.go#L854-L1159)
+- [Protocol contract: response posting and retry rules](https://github.com/tikannihc/tunnel-client/blob/work/http-protocol-observation-v0.0.22/docs/protocol.md#L489-L762)
+- [OpenAPI poll and response operations](https://github.com/tikannihc/tunnel-client/blob/work/http-protocol-observation-v0.0.22/docs/openapi.json#L800-L1400)
+- [Mock poll/response delivery behavior](https://github.com/tikannihc/tunnel-client/blob/work/http-protocol-observation-v0.0.22/testsupport/mocktunnelservice/mock_tunnel_service.go#L939-L1030)
+
+### Next evidence required
+
+Obtain an authoritative tunnel-service implementation reference or service-owner contract clarification for:
+1. duplicate response POSTs with the same tunnel, request ID, shard token, and payload after the first POST may have committed;
+2. the state transition and acknowledgement behavior for a response whose request is already processed, expired, or unknown;
+3. command retention/redelivery after a poll response is truncated or the client disconnects before receiving the complete body.
+
+No source change, PR, merge, production request, or service mutation was performed.
