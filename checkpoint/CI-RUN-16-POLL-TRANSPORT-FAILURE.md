@@ -60,3 +60,23 @@ CI run #16 checked out `work/http-protocol-observation-v0.0.22` at commit `43e05
 ## Governance
 
 Continue the existing read-only reliability review boundary. No source/runtime/configuration changes, PR, merge, or architecture change is authorized by this checkpoint.
+
+
+## Implementation status — test fixture correction
+
+**Approved:** 2026-12-11.  
+**Branch:** `fix/poll-transport-failure-recovery-test`  
+**Commit:** `8c479e3179e88d7f26664cc16d49b759e8098bfc`
+
+Applied the approved test-only change in `pkg/controlplane/internal/routing_test.go`: added `w.Header().Set("Connection", "close")` to the first HTTP 409 routing-correction response. No production source, transport defaults, or runtime configuration were changed.
+
+The updated fixture was read back from GitHub and the exact header was confirmed in the first-response handler.
+
+**Focused test status: NOT RUN.** The connected Termux MCP endpoint was unavailable (ngrok endpoint returned HTTP 404), so no local test command could be executed. The repository's HTTP protocol workflow triggers on pull requests targeting `work/http-protocol-observation-v0.0.22`, pushes to `work/**`, or manual workflow dispatch. This fix branch is `fix/**`, so its push did not trigger that workflow; GitHub reports no push workflow run for the commit.
+
+Next: restore a reachable test runtime or use an authorized CI path, then run:
+`go test ./pkg/controlplane/internal -run '^TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands$' -count=1 -v`
+
+Expected focused-test behavior: first Poll receives the 409 correction; second Poll returns `pollingTransportError` after the server has handled exactly two requests; third explicit Poll receives the recovery command. Do not claim the test passed until its actual output is captured.
+
+After focused PASS, run the full package tests, `go vet`, and race test as separately recorded checks. No PR or merge has been created.
