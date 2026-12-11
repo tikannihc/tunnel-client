@@ -385,6 +385,9 @@ func (o *ProtocolObservation) tokenMatchesLocked(token protocolObservationToken)
 		token.epoch != o.details.InitializeEpoch || o.epochLimited {
 		return false
 	}
+	if o.details.Transport == string(runtimeconfig.MCPTransportHTTPStreamable) && token.sessionEpoch != o.httpSessionEpoch {
+		return false
+	}
 	if token.method == "initialize" {
 		return true
 	}
