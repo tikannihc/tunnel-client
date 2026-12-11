@@ -262,3 +262,100 @@ func TestHTTPProtocolObservationRejectsMismatchedSessionHeaders(t *testing.T) {
 	require.False(t, observationDetails(observation).Initialize.OK)
 	require.Equal(t, "mismatch", observationDetails(observation).HTTPSession.State)
 }
+
+
+type httpObservationMuxConnection struct {
+	responses chan jsonrpc.Message
+}
+
+func (c *httpObservationMuxConnection) Write(context.Context, http.Header, jsonrpc.Message) (ForwardingWriteResult, error) {
+	return ForwardingWriteResult{StatusCode: http.StatusOK}, nil
+}
+
+func (c *httpObservationMuxConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
+	select {
+	case response := <-c.responses:
+		return response, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *httpObservationMuxConnection) Close() error { return nil }
+
+type httpObservationMuxTransport struct {
+	conn ForwardingConnection
+}
+
+func (t *httpObservationMuxTransport) Connect(context.Context) (ForwardingConnection, error) {
+	return t.conn, nil
+}
+
+func TestHTTPProtocolObservationUsesRequestProtocolVersionMetadata(t *testing.T) {
+	t.Parallel()
+
+	id, err := jsonrpc.MakeID("http-server-discover")
+	require.NoError(t, err)
+	request := &jsonrpc.Request{
+		ID: id, Method: "server/discover",
+		Params: json.RawMessage(`{"_meta":{"protocolVersion":"2025-11-25"}}`),
+	}
+	conn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: id, Result: json.RawMessage(observedServerDiscoverFixture),
+	}}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	forwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = forwardingConn.Write(context.Background(), nil, request)
+	require.NoError(t, err)
+	_, err = forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+
+	details := observationDetails(observation)
+	require.NotNil(t, details.ServerDiscover)
+	require.True(t, details.ServerDiscover.OK)
+	require.Equal(t, "server_discovered", observation.Snapshot(time.Now()).State)
+}
+
+func TestHTTPProtocolObservationCorrelatesInterleavedResponsesByRequestID(t *testing.T) {
+	t.Parallel()
+
+	initializeID, err := jsonrpc.MakeID("initialize-before-tools-call")
+	require.NoError(t, err)
+	callID, err := jsonrpc.MakeID("tools-call")
+	require.NoError(t, err)
+	conn := &httpObservationMuxConnection{responses: make(chan jsonrpc.Message, 2)}
+	conn.responses <- &jsonrpc.Response{ID: initializeID, Result: json.RawMessage(observedInitializeFixture)}
+	conn.responses <- &jsonrpc.Response{ID: callID, Result: json.RawMessage(`{"content":[]}`)}
+	base := &httpObservationMuxTransport{conn: conn}
+	observation := NewProtocolObservation(&runtimeconfig.MCPConfig{TransportKind: runtimeconfig.MCPTransportHTTPStreamable}, nil)
+	transport := ObserveHTTPStreamableForwardingTransport(base, observation)
+
+	forwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	start := make(chan struct{})
+	var writes sync.WaitGroup
+	writes.Add(2)
+	go func() {
+		defer writes.Done()
+		<-start
+		_, _ = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
+	}()
+	go func() {
+		defer writes.Done()
+		<-start
+		_, _ = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: callID, Method: "tools/call"})
+	}()
+	close(start)
+	writes.Wait()
+
+	first, err := forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, initializeID, first.(*jsonrpc.Response).ID)
+	require.True(t, observationDetails(observation).Initialize.OK, "the initialize response must retain its own observation token")
+	second, err := forwardingConn.Read(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, callID, second.(*jsonrpc.Response).ID)
+}
