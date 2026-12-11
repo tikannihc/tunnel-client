@@ -185,3 +185,45 @@ Obtain an authoritative tunnel-service implementation reference or service-owner
 3. command retention/redelivery after a poll response is truncated or the client disconnects before receiving the complete body.
 
 No source change, PR, merge, production request, or service mutation was performed.
+
+
+## P2 test-coverage audit — 2026-12-11
+
+Read-only inspection of test source on `work/http-protocol-observation-v0.0.22`. This is a source-coverage inventory, not a new test execution. No source or test files were modified.
+
+### Existing coverage confirmed
+
+**Response POST:**
+
+- `TestPostResponseRetriesTransportFailureWithSameRequest` verifies a transport retry preserves the exact request body, headers, and caller deadline.
+- `TestTunnelServiceClientPostResponseRetriesAfterAcceptedConnectionDrop` reads the first POST body, closes the connection, then returns 200 on the retry; it verifies two attempts and identical body.
+- `TestPostResponseRetryAfterAndMalformedFallback`, `TestPostResponseDoesNotRetryNonRetryable4xx`, `TestPostResponsePreservesNotFoundTerminalSuccess`, and `TestRetryableResponseStatuses` cover retry delay, non-retryable 4xx, terminal 404, and the retryable status set.
+- `TestPostResponseDoesNotRetryJSONRPCNotificationAfterAmbiguousFailure` covers the no-retry rule after a notification request has been written.
+- `TestPostResponseRetriesJSONRPCNotificationBeforeCommit` and `TestPostResponseRetriesJSONRPCNotificationBeforeWriteWithRawHTTPLogging` cover safe pre-commit/pre-write notification retries.
+
+**Poll response:**
+
+- `TestTunnelServiceClientPollRejectsTruncatedHTTPBodyWithoutPartialCommands` verifies an HTTP body truncated after a complete command object but before the enclosing JSON envelope is complete returns an error and nil commands.
+- `TestTunnelServiceClientDecodeCommandsRejectsTruncatedBodyWithoutPartialCommands` independently verifies the decoder does not expose partial commands.
+- `TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands` covers the separate post-write Poll transport-failure/routing recovery scenario. Its focused test was previously executed and passed.
+
+### Remaining P2 gaps
+
+1. **Accepted-then-dropped commit ambiguity:** the existing accepted-connection-drop test reads the first request body and closes the connection, but does not persist/commit a server-side response before closing. The second attempt returns 200. It therefore tests client retry and payload preservation, not a committed-first-attempt duplicate.
+2. **Duplicate response behavior:** the existing 404 tests are single-request tests. They do not model a stateful service that commits the first response, loses the acknowledgement, then receives the identical retry and returns 404 (or the original acknowledgement). They also do not assert a single committed side effect.
+3. **Production semantics remain outside client tests:** even a stateful test handler would only model a possible service behavior. It cannot prove production tunnel-service deduplication or queue semantics without authoritative service implementation or service-owned integration evidence.
+
+### Coverage classification
+
+- Accepted connection drop/client retry: **COVERED**, with no server commit modeled.
+- Duplicate response after a possibly committed first POST: **GAP**.
+- Notification ambiguity after write: **COVERED**.
+- Notification retry before write/commit: **COVERED**.
+- Truncated Poll body/no partial enqueue: **COVERED**.
+- Production Poll redelivery after truncation: **UNVERIFIED**, not established by client tests.
+
+### Next step and authorization boundary
+
+The next useful test-only candidate is a stateful test handler that records one committed response, drops the first acknowledgement, then returns the documented duplicate/terminal outcome on the repeated identical POST. It should assert the exact request ID, shard-token header, payload equality, retry count, and single commit. This would improve client-side compatibility coverage but must not be described as production proof.
+
+No new test, source change, PR, merge, Codespace creation/configuration, billing change, Support contact, or external contact was performed. Any test implementation requires separate explicit authorization. Actual test execution remains distinct from this source-coverage inspection.
