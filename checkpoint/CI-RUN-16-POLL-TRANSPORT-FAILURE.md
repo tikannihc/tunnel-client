@@ -97,4 +97,28 @@ ok      github.com/openai/tunnel-client/pkg/controlplane/internal       0.031s
 
 This is a real focused-test PASS, not a “no tests to run” result. The test was found and executed. The original observation worktree `tunnel-client-observation-verify` was not checked out or overwritten; its four modified files remain outside this test worktree.
 
-**Current verification status:** focused test PASS; full test suite, `go vet`, and race suite NOT YET RUN. No PR or merge. Continue with package/full tests and record each result separately.
+**Superseding verification status (2026-12-11):** focused test PASS; full test suite FAILS in this Android/arm64 Termux environment because Unix-socket tests attempt to create sockets under `/tmp`, which is not writable by the Termux app UID; `go vet ./...` completed with no diagnostics; race testing is NOT SUPPORTED by the Android/arm64 Go toolchain (`-race is not supported on android/arm64`). No PR or merge.
+
+
+## Android/Termux verification checkpoint — 2026-12-11
+
+**Runtime:** Android/arm64, Termux; isolated worktree `$HOME/projects/tunnel-client-poll-test`, detached HEAD `8c479e3`.
+
+### Results
+
+- **Focused test:** PASS. The exact test `TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands` ran and passed (package result: `ok .../pkg/controlplane/internal 0.031s`).
+- **Full suite:** FAIL in this Termux environment. Failures observed in `pkg/mcpclient`, `pkg/oauth`, `pkg/runtimehealth`, `pkg/transport`, and `pkg/localproxy`.
+- **Localproxy detail:** failed tests include `TestStartRejectsOccupiedUnixIngressPath`, `TestLocalServerStopClosesActiveRequestsWithUnixIngress`, `TestLocalServerStopClosesActiveRequestsWithUnixControlPlane`, and `TestStartFrontsHTTPMCPServerOverUnixIngress`. The captured errors are attempts to open `/tmp/tc-mcp-*.sock` with `permission denied`.
+- **Environment evidence:** Termux identity is UID/GID `10375` (`u0_a375`); `TMPDIR=/data/data/com.termux/files/usr/tmp`; `/tmp` is owned by `shell:shell` with mode `771`; a direct `touch /tmp/tunnel-client-permission-check` failed with `Permission denied`. This confirms the test environment cannot create files under `/tmp`.
+- **go vet:** `go vet ./...` completed and returned to the shell prompt without diagnostics.
+- **Race test:** NOT SUPPORTED on this runtime. Go returned `-race is not supported on android/arm64`.
+
+### Interpretation and boundary
+
+The focused test and vet check passed. The full suite is not a PASS; the observed failures are environmental Unix-socket path permission failures, not evidence of a production defect. The race detector could not run, so no race-test result is claimed. Do not change `/tmp` permissions or production code to work around this Termux limitation.
+
+The test-only fixture correction remains commit `8c479e3179e88d7f26664cc16d49b759e8098bfc` on `fix/poll-transport-failure-recovery-test`. No production source change, PR, or merge was made. The original observation worktree and its four pre-existing modifications remain untouched.
+
+### Next verification
+
+Use the already selected Linux/Codespaces review runtime to run `go test ./...` and `go test -race ./...` (and capture exact output). Keep the current test-only scope; do not alter production transport behavior or Termux system permissions.
