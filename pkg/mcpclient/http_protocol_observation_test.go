@@ -300,10 +300,15 @@ func TestHTTPProtocolObservationUsesRequestProtocolVersionMetadata(t *testing.T)
 		ID: id, Method: "server/discover",
 		Params: json.RawMessage(`{"_meta":{"protocolVersion":"2025-11-25"}}`),
 	}
-	conn := &httpObservationTestConnection{response: &jsonrpc.Response{
+	toolsID, err := jsonrpc.MakeID("http-tools-list-after-discover")
+	require.NoError(t, err)
+	discoverConn := &httpObservationTestConnection{response: &jsonrpc.Response{
 		ID: id, Result: json.RawMessage(observedServerDiscoverFixture),
 	}}
-	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
+	toolsConn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: toolsID, Result: json.RawMessage(`{"tools":[{"name":"modern-echo"}]}`),
+	}}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{discoverConn, toolsConn}}
 	observation, transport := newHTTPObservationFixture(t, base)
 
 	forwardingConn, err := transport.Connect(context.Background())
@@ -317,6 +322,23 @@ func TestHTTPProtocolObservationUsesRequestProtocolVersionMetadata(t *testing.T)
 	require.NotNil(t, details.ServerDiscover)
 	require.True(t, details.ServerDiscover.OK)
 	require.Equal(t, "server_discovered", observation.Snapshot(time.Now()).State)
+
+	toolsRequest := &jsonrpc.Request{
+		ID: toolsID, Method: "tools/list",
+		Params: json.RawMessage(`{"_meta":{"protocolVersion":"2025-11-25"}}`),
+	}
+	toolsForwardingConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = toolsForwardingConn.Write(context.Background(), nil, toolsRequest)
+	require.NoError(t, err)
+	_, err = toolsForwardingConn.Read(context.Background())
+	require.NoError(t, err)
+
+	details = observationDetails(observation)
+	require.True(t, details.ToolsList.OK)
+	require.True(t, details.ToolsList.Complete)
+	require.Equal(t, []string{"modern-echo"}, details.ToolsList.ToolNames)
+	require.Equal(t, "discovered", observation.Snapshot(time.Now()).State)
 }
 
 func TestHTTPProtocolObservationCorrelatesInterleavedResponsesByRequestID(t *testing.T) {
