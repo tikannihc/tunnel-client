@@ -121,7 +121,8 @@ func (o *ProtocolObservation) Snapshot(_ time.Time) healthstate.ComponentSnapsho
 		Status: healthstate.StatusUnknown, State: o.state, ReasonCode: o.reason,
 		ObservedAt: copyObservationTime(o.observedAt),
 		Limited: details.Initialize.Limited || details.ToolsList.Limited || o.epochLimited || o.serverDiscoverEpochLimited ||
-			(details.ServerDiscover != nil && details.ServerDiscover.Limited) || o.catalogLimited,
+			(details.ServerDiscover != nil && details.ServerDiscover.Limited) ||
+			(details.HTTPSession != nil && details.HTTPSession.State == "limited") || o.catalogLimited,
 	}
 	o.mu.Unlock()
 	switch snapshot.State {
