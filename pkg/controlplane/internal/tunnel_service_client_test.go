@@ -3373,3 +3373,77 @@ func TestControlPlaneRichHeaderPrivacySuppressesBothRawDirections(t *testing.T) 
 		})
 	}
 }
+
+
+func TestTunnelServiceClientPostResponseRetriesAfterAcceptedConnectionDrop(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var requestBodies [][]byte
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		mu.Lock()
+		requestBodies = append(requestBodies, append([]byte(nil), body...))
+		attempt := len(requestBodies)
+		mu.Unlock()
+
+		if attempt == 1 {
+			hijacker, ok := w.(http.Hijacker)
+			require.True(t, ok, "test server must support hijacking")
+			conn, _, err := hijacker.Hijack()
+			require.NoError(t, err)
+			require.NoError(t, conn.Close())
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
+		BaseURL:  mustParseURL(t, server.URL),
+		TunnelID: types.TunnelID("cli-tunnel"),
+		APIKey:   "test-api-key",
+	}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+	require.NoError(t, err)
+	client.responseRetryAttempts = 2
+	client.retrySleep = func(context.Context, time.Duration) bool { return true }
+
+	ctx := tunnelctx.ContextWithShardToken(context.Background(), "shard-retry")
+	ctx = tunnelctx.ContextWithChannel(ctx, types.DefaultChannel)
+	rpcResponse := encodeResponse(t, &jsonrpc.Response{
+		Result: json.RawMessage(`{"accepted":true}`),
+	})
+	resp := types.NewTunnelResponse(types.DefaultChannel, rpcResponse, http.StatusOK, nil)
+
+	_, err = client.PostResponse(ctx, types.RequestID("request-accepted-drop"), resp)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, requestBodies, 2, "terminal response should be retried after a transport failure")
+	require.Equal(t, requestBodies[0], requestBodies[1], "retry must preserve the exact response payload")
+	var firstPayload map[string]any
+	require.NoError(t, json.Unmarshal(requestBodies[0], &firstPayload))
+	require.Equal(t, "request-accepted-drop", firstPayload["request_id"])
+}
+
+func TestTunnelServiceClientDecodeCommandsRejectsTruncatedBodyWithoutPartialCommands(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
+		BaseURL:  mustParseURL(t, "https://example.com"),
+		TunnelID: types.TunnelID("cli-tunnel"),
+		APIKey:   "test-api-key",
+	}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+	require.NoError(t, err)
+
+	commands, err := client.decodeCommands(
+		context.Background(),
+		strings.NewReader(`{"commands":[{"command_type":"jsonrpc","request_id":"partial"`),
+		10,
+		time.Now(),
+	)
+	require.Error(t, err)
+	require.Nil(t, commands, "a truncated envelope must never expose partial commands")
+}
