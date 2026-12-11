@@ -4,7 +4,7 @@
 **Repository:** `tikannihc/tunnel-client`  
 **CI run:** `48790410913`  
 **Base commit:** `43e0542bb7bf35035ff66d11b6a1fc5989d77a58`  
-**Review branch:** `work/http-protocol-observation-v0.0.22`  
+**Review branch checked out by CI:** `work/http-protocol-observation-v0.0.22`  
 **Related branch:** `fix/poll-transport-failure-recovery-test`  
 **Documentation branch:** `docs/reliability-checkpoint-r0.1`
 
@@ -19,13 +19,29 @@
 
 Failing test: `TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands`.
 
-## Evidence and interpretation
+## Confirmed mechanism
 
-The test server's second request handler hijacks and closes the connection without sending response headers. Its third request handler returns a successful Poll response containing a command. The test invokes `Poll` once for the second request and receives `nil` error, contrary to the expected transport failure.
+The failure is explained by Go's standard `net/http.Transport` retry behavior, not by a retry loop in `Poll`.
 
-This strongly suggests an automatic retry below the `Poll` call, potentially by Go `net/http` Transport for an idempotent GET on a reused connection. The exact retry layer and conditions are not yet confirmed. This is a test-level observation, not proof of a production defect.
+Relevant Go documentation: [net/http Transport](https://pkg.go.dev/net/http#Transport).
 
-Do not change production retry behavior until the transport behavior and intended contract are verified.
+The documented conditions are met by this fixture:
+
+1. The production client transport is created from `http.DefaultTransport` via `CloneDefault()`; the clone retains default connection pooling/keep-alive behavior.
+2. `Poll` sends an idempotent `GET` request with no body.
+3. The first test request returns a complete HTTP 409 routing-correction response. `pollStatusError` reads the small response body, allowing the successful connection to be reused.
+4. The second request is therefore eligible to use a previously successful connection. The handler hijacks and closes it after receiving the request but before response headers.
+5. Go's `http.Transport` may transparently retry an idempotent request after a network error on a previously used connection. The third handler then returns a successful Poll response, so the single `Poll` call returns nil error.
+
+This explains why the assertion at line 1063 receives nil. The third server handler is the successful retry path. This is expected standard-library transport behavior under the documented conditions, not evidence of a production defect.
+
+## Minimal test-only correction candidate
+
+To preserve the test's intended assertion that Poll surfaces a post-write transport failure, prevent the second request from using a previously successful keep-alive connection. The narrowest fixture adjustment is to set `Connection: close` on the first 409 routing-correction response. The second Poll then uses a fresh connection; the server closes that connection after receiving the request, so the automatic retry condition is not met. The subsequent explicit Poll call can exercise the third handler and recover the command.
+
+Alternative: configure only this test client's underlying transport with `DisableKeepAlives: true`. Prefer the response-scoped `Connection: close` adjustment if it proves sufficient and keeps the production client configuration untouched.
+
+This is a proposed test-only adjustment, not yet implemented or authorized. Do not change production retry behavior.
 
 ## Current status
 
@@ -35,11 +51,11 @@ CI run #16 checked out `work/http-protocol-observation-v0.0.22` at commit `43e05
 
 ## Next steps
 
-1. Inspect `newHTTPTestServer` and the actual HTTP client/Transport configuration.
-2. Confirm whether the successful third request is caused by `net/http` automatic retry or another internal retry layer.
-3. Make failure injection deterministic without allowing a transparent retry to satisfy the `Poll` call.
-4. Re-run the focused test, full suite, `go vet`, and race test.
-5. Change production code only if evidence demonstrates a production behavior defect.
+1. Obtain approval for the minimal test-only fixture adjustment.
+2. Apply `Connection: close` to the first 409 fixture response, without changing production source or transport defaults.
+3. Run the focused test and confirm the second Poll returns a `pollingTransportError`, with exactly two server requests at that point.
+4. Run the explicit third Poll and confirm command recovery.
+5. Re-run the full suite, `go vet`, and race test.
 
 ## Governance
 
