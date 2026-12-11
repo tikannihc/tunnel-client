@@ -1,6 +1,9 @@
 name: HTTP protocol observation Linux CI
 
 on:
+  pull_request:
+    branches:
+      - work/http-protocol-observation-v0.0.22
   push:
     branches:
       - work/http-protocol-observation-v0.0.22
@@ -11,17 +14,25 @@ permissions:
 
 jobs:
   test:
-    name: Go tests on Linux
+    name: Go tests and vet on Linux
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Run full Go test suite
         run: go test ./...
-      - name: Vet protocol observation packages
-        run: go vet ./pkg/mcpclient ./pkg/dispatcher ./pkg/healthstate
+      - name: Vet all Go packages
+        run: go vet ./...
+
+  race:
+    name: Go race tests on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - name: Run full Go race test suite
+        run: go test -race ./...
