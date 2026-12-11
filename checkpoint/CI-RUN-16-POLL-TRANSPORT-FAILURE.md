@@ -227,3 +227,47 @@ Read-only inspection of test source on `work/http-protocol-observation-v0.0.22`.
 The next useful test-only candidate is a stateful test handler that records one committed response, drops the first acknowledgement, then returns the documented duplicate/terminal outcome on the repeated identical POST. It should assert the exact request ID, shard-token header, payload equality, retry count, and single commit. This would improve client-side compatibility coverage but must not be described as production proof.
 
 No new test, source change, PR, merge, Codespace creation/configuration, billing change, Support contact, or external contact was performed. Any test implementation requires separate explicit authorization. Actual test execution remains distinct from this source-coverage inspection.
+
+
+## 16. Reliability Review Closure Handoff R0.1 — 2026-12-11
+
+**Client review status: COMPLETE WITH OPEN DEPENDENCIES — CLOSURE RECOMMENDED.**  
+**Production Service Contract Review: OPEN.**
+
+### Client-side review ready for closure
+
+The following review areas are complete based on the inspected client source, existing test coverage, and recorded test results:
+
+- Client HTTP response retry behavior and request preservation.
+- Poll response parsing and rejection of truncated bodies without partial command delivery.
+- Notification retry safety boundaries.
+- Poll routing transport-failure recovery fixture correction.
+- P2 client test-coverage audit.
+
+### Findings and disposition
+
+- **FR-TEST-01 — Poll Recovery Fixture:** CLOSED. The minimal test-only fixture correction is committed as `8c479e3179e88d7f26664cc16d49b759e8098bfc`; the focused test ran and passed.
+- **FR-TEST-02 — Truncated Poll Parsing:** COVERED. Existing tests verify truncated bodies return an error and no partial commands.
+- **FR-TEST-03 — Response Retry Preservation:** COVERED. Existing tests verify retry request body/header preservation and notification retry boundaries.
+- **FR-ENV-01 — Termux Unix Socket Limitation:** DOCUMENTED. Full `go test ./...` is not a PASS on this Termux environment because tests attempting to create Unix sockets under `/tmp` receive permission denied.
+- **FR-ENV-02 — Android/arm64 Race Detector:** DOCUMENTED. The Go race detector is unsupported on this runtime; no race-test PASS is claimed.
+- **FR-RSP-01 — Server-side Response Idempotency:** OPEN. Production duplicate-response and deduplication semantics remain unverified.
+- **FR-POLL-01 — Production Command Redelivery:** OPEN. Durable redelivery/acknowledgment semantics after a truncated Poll response remain unverified.
+
+### Closure boundary
+
+The client-side reliability review can be treated as complete with the two production-service dependencies explicitly carried forward. This does not establish end-to-end delivery guarantees. Do not claim exactly-once response delivery, at-least-once command delivery, or durable redelivery without authoritative production-service evidence.
+
+No production source changes, new test changes beyond the already approved fixture correction, PR, merge, Codespace creation, billing change, Support contact, or external contact are authorized or implied by this handoff.
+
+### Remaining dependency
+
+Obtain authoritative tunnel-service implementation evidence or service-owner contract clarification for:
+1. Duplicate response POST behavior after the first POST may have committed but its acknowledgement was lost.
+2. Command retention/redelivery and acknowledgment behavior after a Poll 200 response is truncated or the client disconnects before receiving the complete body.
+
+Until that evidence is available, keep FR-RSP-01 and FR-POLL-01 OPEN.
+
+### Next action
+
+Close the client-side review record with the above limitations preserved. Keep the Production Service Contract Review as a separate OPEN workstream; reopen only when authoritative service evidence becomes available.
