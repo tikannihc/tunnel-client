@@ -160,3 +160,41 @@ func TestHTTPProtocolObservationSessionTerminationFailure(t *testing.T) {
 	require.Equal(t, healthstate.StatusDegraded, snapshot.Status)
 	require.Equal(t, "session_termination_failed", snapshot.ReasonCode)
 }
+
+
+func TestHTTPProtocolObservationToolsListAcrossLogicalConnections(t *testing.T) {
+	t.Parallel()
+
+	initializeID, err := jsonrpc.MakeID("initialize")
+	require.NoError(t, err)
+	toolsID, err := jsonrpc.MakeID("tools-list")
+	require.NoError(t, err)
+	initializeConn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: initializeID, Result: []byte(observedInitializeFixture),
+	}}
+	toolsConn := &httpObservationTestConnection{response: &jsonrpc.Response{
+		ID: toolsID, Result: []byte(`{"tools":[{"name":"echo","description":"private"}]}`),
+	}}
+	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{initializeConn, toolsConn}}
+	observation, transport := newHTTPObservationFixture(t, base)
+
+	first, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = first.Write(context.Background(), nil, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
+	require.NoError(t, err)
+	_, err = first.Read(context.Background())
+	require.NoError(t, err)
+
+	second, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	_, err = second.Write(context.Background(), nil, &jsonrpc.Request{ID: toolsID, Method: "tools/list"})
+	require.NoError(t, err)
+	_, err = second.Read(context.Background())
+	require.NoError(t, err)
+
+	details := observationDetails(observation)
+	require.True(t, details.Initialize.OK)
+	require.True(t, details.ToolsList.OK)
+	require.True(t, details.ToolsList.Complete)
+	require.Equal(t, []string{"echo"}, details.ToolsList.ToolNames)
+}
