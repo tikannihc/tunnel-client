@@ -33,6 +33,28 @@ The review is read-only. Source inspection has covered health-listener cleanup, 
 - PR #3: mTLS client certificate observability merged; focused tests/vet and Linux CI passed.
 - PR #4: Linux CI pull request checks, full vet, and race tests merged.
 
+## Prioritized pending work
+
+Priority reflects dependencies and reliability impact. These are pending review tasks, not approved implementation changes.
+
+### P0 — Unblock the review runtime
+1. Verify current GitHub Codespaces free quota, pricing, and account billing guardrails. Target spend: **$0**; stop if free-only use cannot be guaranteed.
+2. Verify a reproducible Go 1.27.4 toolchain and prepare Dev Container configuration on the isolated setup branch.
+3. Confirm a safe Codespaces provisioning path. If connected GitHub tools cannot create one, provide user-operated UI steps.
+
+### P1 — Resolve the two highest-impact delivery uncertainties
+4. **FR-RSP-01:** Verify production Control Plane response POST idempotency/deduplication, duplicate request handling, and HTTP 404 semantics. See the [detailed Dropbox checkpoint](https://www.dropbox.com/scl/fi/19ieb4j0qt2e15a321mfx/CURRENT-tunnel-client-Reliability-Review-Checkpoint-R0.1.paper?rlkey=ayusjbdxjj0wv7geklbqznblu&dl=0).
+5. **FR-POLL-01:** Verify production command durability/redelivery when a Poll 200 response is truncated or the client crashes before processing. See the [detailed Dropbox checkpoint](https://www.dropbox.com/scl/fi/19ieb4j0qt2e15a321mfx/CURRENT-tunnel-client-Reliability-Review-Checkpoint-R0.1.paper?rlkey=ayusjbdxjj0wv7geklbqznblu&dl=0).
+6. In Codespaces, rerun relevant tests and vet on Linux; capture exact commands, outputs, Go version, and environment.
+
+### P2 — Close test-coverage gaps
+7. Add or propose focused tests for accepted-then-dropped Response POST, duplicate response/request ID behavior, notification write ambiguity, and truncated Poll response/no-partial-enqueue/redelivery. Confirm server contract before encoding expected production behavior.
+
+### P3 — Lower-confidence hardening candidate
+8. Reassess the Doctor health-listener close/remove socket race after higher-priority items. Keep it unconfirmed unless reproducible evidence demonstrates impact.
+
+**Not pending:** PRs #1–#4 are merged. Certificate restart behavior is documented. Termux reliability testing remains paused.
+
 ## Approved boundaries
 
 - Continue the review in GitHub Codespaces as primary runtime; Termux reliability testing is paused.
