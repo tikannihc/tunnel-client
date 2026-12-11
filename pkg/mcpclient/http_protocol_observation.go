@@ -85,9 +85,13 @@ func (c *observedHTTPForwardingConnection) Write(
 		(result.StatusCode == 0 || result.StatusCode >= http.StatusOK && result.StatusCode < http.StatusMultipleChoices)
 	c.mu.Lock()
 	if ok && request != nil && request.ID.IsValid() && accepted {
-		c.requestID = request.ID
-		c.token = c.observation.requestWritten(c.generation, request, "")
-		c.writeOK = true
+		sessionEpoch, sessionOK := c.observation.observeHTTPSessionHeaders(c.generation, headers, result.ResponseHeaders)
+		if sessionOK {
+			c.requestID = request.ID
+			c.token = c.observation.requestWritten(c.generation, request, "")
+			c.token.sessionEpoch = sessionEpoch
+			c.writeOK = true
+		}
 	}
 	c.mu.Unlock()
 	c.writeOnce.Do(func() {
@@ -159,13 +163,97 @@ func (o *ProtocolObservation) observeHTTPSessionTermination(generation string, s
 	if err != nil || (status != 0 && (status < http.StatusOK || status >= http.StatusMultipleChoices)) {
 		o.state = "failed"
 		o.reason = "session_termination_failed"
+		o.details.HTTPSession = &healthstate.MCPHTTPSession{State: "termination_failed", ObservedAt: o.timestampLocked()}
 		o.observedAt = o.timestampLocked()
 		return
 	}
+	o.httpSessionID = ""
+	o.httpSessionEpoch++
+	o.details.HTTPSession = &healthstate.MCPHTTPSession{State: "terminated", ObservedAt: o.timestampLocked()}
 	o.details.Initialize = healthstate.MCPInitialize{}
 	o.details.ServerDiscover = nil
 	o.resetCatalogLocked()
 	o.state = "closed"
 	o.reason = "session_terminated"
 	o.observedAt = o.timestampLocked()
+}
+
+
+// observeHTTPSessionHeaders tracks continuity using the session identifier only
+// in memory. Snapshots expose presence and state, never the identifier itself.
+func (o *ProtocolObservation) observeHTTPSessionHeaders(generation string, requestHeaders, responseHeaders http.Header) (uint64, bool) {
+	if o == nil || generation == "" {
+		return 0, false
+	}
+	requestID := SessionIDFromHeaders(requestHeaders)
+	responseID := SessionIDFromHeaders(responseHeaders)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if generation != o.details.ChildGeneration || o.details.ChildState != "running" {
+		return o.httpSessionEpoch, false
+	}
+	if (requestID != nil && len(*requestID) > maxObservationIdentity) ||
+		(responseID != nil && len(*responseID) > maxObservationIdentity) {
+		o.details.HTTPSession = &healthstate.MCPHTTPSession{
+			State: "limited", RequestIDPresent: requestID != nil,
+			ResponseIDPresent: responseID != nil, ObservedAt: o.timestampLocked(),
+		}
+		return o.httpSessionEpoch, false
+	}
+	state := "stateless"
+	if requestID != nil || responseID != nil {
+		state = "established"
+	}
+	if requestID == nil && responseID == nil {
+		if o.httpSessionID != "" {
+			o.httpSessionEpoch++
+			o.httpSessionID = ""
+			o.resetHTTPSessionEvidenceLocked()
+		}
+	} else {
+		if requestID != nil {
+			switch {
+			case o.httpSessionID == "":
+				o.httpSessionID = *requestID
+				state = "observed_existing"
+			case o.httpSessionID == *requestID:
+				state = "continued"
+			default:
+				o.httpSessionEpoch++
+				o.httpSessionID = *requestID
+				o.resetHTTPSessionEvidenceLocked()
+				state = "replaced"
+			}
+		}
+		if responseID != nil {
+			if requestID != nil && *requestID != *responseID {
+				o.httpSessionEpoch++
+				o.httpSessionID = ""
+				o.resetHTTPSessionEvidenceLocked()
+				o.details.HTTPSession = &healthstate.MCPHTTPSession{
+					State: "mismatch", RequestIDPresent: true,
+					ResponseIDPresent: true, ObservedAt: o.timestampLocked(),
+				}
+				return o.httpSessionEpoch, false
+			}
+			if o.httpSessionID != "" && o.httpSessionID != *responseID {
+				o.httpSessionEpoch++
+				o.resetHTTPSessionEvidenceLocked()
+				state = "replaced"
+			}
+			o.httpSessionID = *responseID
+		}
+	}
+	o.details.HTTPSession = &healthstate.MCPHTTPSession{
+		State: state, RequestIDPresent: requestID != nil,
+		ResponseIDPresent: responseID != nil, ObservedAt: o.timestampLocked(),
+	}
+	return o.httpSessionEpoch, true
+}
+
+func (o *ProtocolObservation) resetHTTPSessionEvidenceLocked() {
+	o.details.Initialize = healthstate.MCPInitialize{}
+	o.details.ServerDiscover = nil
+	o.resetCatalogLocked()
+	o.state, o.reason, o.observedAt = "not_observed", "", nil
 }
