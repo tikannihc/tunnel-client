@@ -3447,3 +3447,51 @@ func TestTunnelServiceClientDecodeCommandsRejectsTruncatedBodyWithoutPartialComm
 	require.Error(t, err)
 	require.Nil(t, commands, "a truncated envelope must never expose partial commands")
 }
+
+
+func TestTunnelServiceClientPostResponseDoesNotRetryWrittenJSONRPCNotification(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var requests int
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		mu.Lock()
+		requests++
+		mu.Unlock()
+
+		hijacker, ok := w.(http.Hijacker)
+		require.True(t, ok, "test server must support hijacking")
+		conn, _, err := hijacker.Hijack()
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+	}))
+
+	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
+		BaseURL:  mustParseURL(t, server.URL),
+		TunnelID: types.TunnelID("cli-tunnel"),
+		APIKey:   "test-api-key",
+	}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+	require.NoError(t, err)
+	client.responseRetryAttempts = 3
+	client.retrySleep = func(context.Context, time.Duration) bool { return true }
+
+	notification, err := jsonrpc.EncodeMessage(&jsonrpc.Request{Method: "notifications/progress"})
+	require.NoError(t, err)
+	ctx := tunnelctx.ContextWithShardToken(context.Background(), "shard-notification")
+	ctx = tunnelctx.ContextWithChannel(ctx, types.DefaultChannel)
+	resp := types.NewJSONRPCNotification(
+		types.DefaultChannel,
+		notification,
+		http.StatusOK,
+		http.Header{"Content-Type": []string{"application/json"}},
+	)
+
+	_, err = client.PostResponse(ctx, types.RequestID("notification-ambiguous-write"), resp)
+	require.Error(t, err, "a post-write transport failure must remain ambiguous")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, requests, "a written notification must not be replayed")
+}
