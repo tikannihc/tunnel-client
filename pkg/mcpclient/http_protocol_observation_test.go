@@ -335,21 +335,10 @@ func TestHTTPProtocolObservationCorrelatesInterleavedResponsesByRequestID(t *tes
 
 	forwardingConn, err := transport.Connect(context.Background())
 	require.NoError(t, err)
-	start := make(chan struct{})
-	var writes sync.WaitGroup
-	writes.Add(2)
-	go func() {
-		defer writes.Done()
-		<-start
-		_, _ = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
-	}()
-	go func() {
-		defer writes.Done()
-		<-start
-		_, _ = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: callID, Method: "tools/call"})
-	}()
-	close(start)
-	writes.Wait()
+	_, err = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: initializeID, Method: "initialize"})
+	require.NoError(t, err)
+	_, err = forwardingConn.Write(context.Background(), nil, &jsonrpc.Request{ID: callID, Method: "tools/call"})
+	require.NoError(t, err)
 
 	first, err := forwardingConn.Read(context.Background())
 	require.NoError(t, err)
