@@ -28,7 +28,70 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/openai/tunnel-client/pkg/config"
+	"github.com/openai/tunnel-client/pkg/tlsconfig"
 )
+
+func TestDoctorClientCertificateValidity(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	tests := []struct {
+		name       string
+		notBefore  time.Time
+		notAfter   time.Time
+		wantStatus doctorStatus
+		wantText   string
+	}{
+		{name: "valid", notBefore: now.Add(-time.Hour), notAfter: now.Add(90 * 24 * time.Hour), wantStatus: doctorStatusPass, wantText: "valid until"},
+		{name: "expires within warning window", notBefore: now.Add(-time.Hour), notAfter: now.Add(10 * 24 * time.Hour), wantStatus: doctorStatusWarn, wantText: "within 30 days"},
+		{name: "expired", notBefore: now.Add(-48 * time.Hour), notAfter: now.Add(-time.Hour), wantStatus: doctorStatusFail, wantText: "expired at"},
+		{name: "not yet valid", notBefore: now.Add(time.Hour), notAfter: now.Add(90 * 24 * time.Hour), wantStatus: doctorStatusFail, wantText: "not valid until"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cert := &tlsconfig.ClientCertificate{Certificate: tls.Certificate{Leaf: &x509.Certificate{NotBefore: tt.notBefore, NotAfter: tt.notAfter}}}
+			check := doctorClientCertificateCheck("control_plane_client_certificate", "Control Plane", cert)
+			require.Equal(t, tt.wantStatus, check.Status)
+			require.Contains(t, check.Summary, tt.wantText)
+			require.NotEmpty(t, check.Evidence)
+			report := finalizeDoctorReport([]doctorCheck{check}, config.ConfigSource{})
+			if tt.wantStatus == doctorStatusFail {
+				require.Equal(t, "fail", report.Result)
+				require.Equal(t, []string{"control_plane_client_certificate"}, report.FailedChecks)
+			} else {
+				require.Equal(t, "ok", report.Result, "warnings must not block startup")
+			}
+		})
+	}
+}
+
+func TestDoctorClientCertificateChecksCoverControlPlaneAndMCPChannels(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	newCert := func(notAfter time.Time) *tlsconfig.ClientCertificate {
+		return &tlsconfig.ClientCertificate{Certificate: tls.Certificate{Leaf: &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: notAfter}}}
+	}
+	checks := doctorClientCertificateChecks(
+		newCert(now.Add(90*24*time.Hour)),
+		[]config.MCPChannelBinding{
+			{Channel: "main", ClientCertificate: newCert(now.Add(10 * 24 * time.Hour))},
+			{Channel: "secondary", ClientCertificate: newCert(now.Add(90 * 24 * time.Hour))},
+		},
+		newCert(now.Add(90*24*time.Hour)),
+	)
+	require.Len(t, checks, 3)
+	require.Equal(t, "control_plane_client_certificate", checks[0].ID)
+	require.Equal(t, doctorStatusPass, checks[0].Status)
+	require.Equal(t, "mcp_client_certificate_main", checks[1].ID)
+	require.Equal(t, doctorStatusWarn, checks[1].Status)
+	require.Equal(t, "mcp_client_certificate_secondary", checks[2].ID)
+	require.Equal(t, doctorStatusPass, checks[2].Status)
+
+	report := finalizeDoctorReport(checks, config.ConfigSource{})
+	require.Equal(t, "ok", report.Result, "an MCP certificate warning must not fail the preflight")
+}
 
 func TestDoctorSuccess(t *testing.T) {
 	t.Parallel()

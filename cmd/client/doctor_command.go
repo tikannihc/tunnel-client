@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/config"
 	tclog "github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/oauth"
+	"github.com/openai/tunnel-client/pkg/tlsconfig"
 	tctransport "github.com/openai/tunnel-client/pkg/transport"
 )
 
@@ -29,6 +31,7 @@ type doctorStatus string
 
 const (
 	doctorStatusPass doctorStatus = "PASS"
+	doctorStatusWarn doctorStatus = "WARN"
 	doctorStatusFail doctorStatus = "FAIL"
 	doctorStatusSkip doctorStatus = "SKIP"
 )
@@ -155,6 +158,7 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 		Status:  doctorStatusPass,
 		Summary: cfg.ControlPlane.TunnelID.String(),
 	})
+	checks = append(checks, doctorClientCertificateChecks(cfg.ControlPlane.ClientCertificate, cfg.MCP.ChannelBindings, cfg.MCP.ClientCertificate)...)
 	if cfg.ControlPlane.Residency != "" {
 		checks = append(checks, doctorCheck{
 			ID: "control_plane_endpoint", Status: doctorStatusPass,
@@ -218,6 +222,84 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 	checks = append(checks, doctorUICheck(cfg.Health, healthResult.Check.Status))
 	checks = append(checks, doctorCodexCheck(lookupEnv))
 	return finalizeDoctorReport(checks, source)
+}
+
+const doctorCertificateExpiryWarningWindow = 30 * 24 * time.Hour
+
+// doctorClientCertificateChecks reports validity for each configured mTLS
+// identity without exposing certificate or private-key material.
+func doctorClientCertificateChecks(controlPlane *tlsconfig.ClientCertificate, bindings []config.MCPChannelBinding, defaultMCP *tlsconfig.ClientCertificate) []doctorCheck {
+	checks := make([]doctorCheck, 0, 1+len(bindings))
+	if controlPlane != nil {
+		checks = append(checks, doctorClientCertificateCheck("control_plane_client_certificate", "Control Plane", controlPlane))
+	}
+	seenMCP := false
+	for _, binding := range bindings {
+		if binding.ClientCertificate == nil {
+			continue
+		}
+		seenMCP = true
+		checks = append(checks, doctorClientCertificateCheck("mcp_client_certificate_"+binding.Channel.String(), "MCP channel "+binding.Channel.String(), binding.ClientCertificate))
+	}
+	if !seenMCP && defaultMCP != nil {
+		checks = append(checks, doctorClientCertificateCheck("mcp_client_certificate", "MCP", defaultMCP))
+	}
+	return checks
+}
+
+func doctorClientCertificateCheck(id, label string, clientCert *tlsconfig.ClientCertificate) doctorCheck {
+	check := doctorCheck{
+		ID:  id,
+		Why: "An mTLS client certificate must be within its validity period when the TLS connection is established.",
+	}
+	if clientCert == nil {
+		check.Status = doctorStatusSkip
+		check.Summary = label + ": not configured"
+		return check
+	}
+	var leaf *x509.Certificate
+	if clientCert.Certificate.Leaf != nil {
+		leaf = clientCert.Certificate.Leaf
+	} else if len(clientCert.Certificate.Certificate) > 0 {
+		parsed, err := x509.ParseCertificate(clientCert.Certificate.Certificate[0])
+		if err != nil {
+			check.Status = doctorStatusFail
+			check.Summary = label + ": unable to parse loaded client certificate"
+			check.Evidence = []string{err.Error()}
+			check.Next = []string{"replace the configured client certificate with a valid PEM certificate and rerun doctor"}
+			return check
+		}
+		leaf = parsed
+	}
+	if leaf == nil {
+		check.Status = doctorStatusFail
+		check.Summary = label + ": loaded certificate contains no leaf certificate"
+		check.Next = []string{"provide a valid client certificate and rerun doctor"}
+		return check
+	}
+	now := time.Now()
+	check.Evidence = []string{
+		"not_before=" + leaf.NotBefore.UTC().Format(time.RFC3339),
+		"not_after=" + leaf.NotAfter.UTC().Format(time.RFC3339),
+	}
+	switch {
+	case now.Before(leaf.NotBefore):
+		check.Status = doctorStatusFail
+		check.Summary = fmt.Sprintf("%s: not valid until %s", label, leaf.NotBefore.UTC().Format(time.RFC3339))
+		check.Next = []string{"verify the device clock or replace the certificate with one whose validity period has started"}
+	case !now.Before(leaf.NotAfter):
+		check.Status = doctorStatusFail
+		check.Summary = fmt.Sprintf("%s: expired at %s", label, leaf.NotAfter.UTC().Format(time.RFC3339))
+		check.Next = []string{"rotate the expired client certificate and restart tunnel-client"}
+	case time.Until(leaf.NotAfter) <= doctorCertificateExpiryWarningWindow:
+		check.Status = doctorStatusWarn
+		check.Summary = fmt.Sprintf("%s: expires at %s (within 30 days)", label, leaf.NotAfter.UTC().Format(time.RFC3339))
+		check.Next = []string{"plan certificate rotation before the expiry date; restart tunnel-client after replacing the certificate files"}
+	default:
+		check.Status = doctorStatusPass
+		check.Summary = fmt.Sprintf("%s: valid until %s", label, leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return check
 }
 
 func finalizeDoctorReport(checks []doctorCheck, source config.ConfigSource) doctorReport {
