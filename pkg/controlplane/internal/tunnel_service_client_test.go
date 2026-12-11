@@ -3375,6 +3375,36 @@ func TestControlPlaneRichHeaderPrivacySuppressesBothRawDirections(t *testing.T) 
 }
 
 
+func TestTunnelServiceClientPollRejectsTruncatedHTTPBodyWithoutPartialCommands(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tunnelID = "cli-tunnel"
+		apiKey   = "test-api-key"
+	)
+	// The command object is complete, but the enclosing response is truncated.
+	// Poll must reject the whole body rather than expose a partial command batch.
+	truncatedPayload := []byte(`{"commands":[{"command_type":"jsonrpc","request_id":"request-1","shard_token":"shard-1","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"initialize"},"created_at":"2025-10-29T23:08:09Z","meta":{}}`)
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(truncatedPayload)+16))
+		_, _ = w.Write(truncatedPayload)
+	}))
+
+	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
+		BaseURL:     mustParseURL(t, server.URL),
+		TunnelID:    types.TunnelID(tunnelID),
+		APIKey:      apiKey,
+		PollTimeout: time.Second,
+	}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+	require.NoError(t, err)
+
+	commands, _, err := client.Poll(t.Context(), 1)
+	require.Error(t, err)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Nil(t, commands, "a truncated response must not expose commands from an incomplete batch")
+}
+
 func TestTunnelServiceClientPostResponseRetriesAfterAcceptedConnectionDrop(t *testing.T) {
 	t.Parallel()
 
