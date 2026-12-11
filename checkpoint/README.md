@@ -17,7 +17,7 @@
 
 ## Current review state
 
-The review is read-only. Source inspection has covered health-listener cleanup, client certificate lifecycle, dispatcher failure/retry behavior, Control Plane response posting, polling behavior, ambiguous delivery, Health/Readiness aggregation, Proxy Health, and Metrics coverage. No application source changes were made as part of this checkpoint.
+The review is read-only. Source inspection has covered health-listener cleanup, client certificate lifecycle, dispatcher failure/retry behavior, Control Plane response posting, polling behavior, ambiguous delivery, Health/Readiness aggregation, Proxy Health, Metrics coverage, and Failure Detection/Recovery. No application source changes were made as part of this checkpoint.
 
 ### Open findings
 
@@ -27,31 +27,32 @@ The review is read-only. Source inspection has covered health-listener cleanup, 
 - **FR-METRIC-02 — Dispatcher Failure Metrics Coverage:** PARTIAL COVERAGE; Snapshot includes failures/timeouts while the inspected dispatcher Metrics file exposes latency and unsupported-channel count only. Wider metric registration/use not exhaustively verified.
 - **FR-METRIC-03 — Delivery Metrics Coverage:** PARTIAL COVERAGE; Delivery Snapshot contains retry/terminal-failure details, but a dedicated OTel metric set was not found in inspected files.
 - **FR-METRIC-04 — MCP Observation Metrics Coverage:** NEEDS WIDER SEARCH; passive protocol observations exist in Health Snapshot, but dedicated OTel metrics were not found in inspected files.
-- **FR-METRIC-05 — Proxy Stale Observation:** REVIEW CANDIDATE; last-check/success timestamps exist, but the inspected Checker/metrics code does not mark old observations Unknown/Stale.
+- **FR-METRIC-05 — Proxy Stale Observation:** REVIEW CANDIDATE; last-check/success timestamps exist, but inspected Checker/metrics code does not mark old observations Unknown/Stale.
+- **FR-REC-01 — Dispatcher Failure Recovery after Dequeue:** VERIFIED DESIGN LIMITATION; Worker Pool Submit failure has inline fallback, but a subsequent processor failure is not locally requeued and no durable local recovery record was found in the inspected path.
+- **FR-REC-02 — STDIO Child Restart Readiness:** REVIEW CANDIDATE; current child loss/restart is represented in MCP Protocol Observation, but inspected readiness wiring does not gate on current STDIO child state.
+- **FR-REC-03 — Health Listener Failure Visibility:** REVIEW CANDIDATE; unexpected Serve termination is logged, but the inspected path does not update readiness or expose a dedicated listener-health component.
 
 ### Other observations
 
 - Health listener close/remove race: unconfirmed hardening candidate.
 - Client certificate material is loaded at configuration construction; restart is required after replacement.
-- Response post failure after MCP execution can leave caller uncertainty; replay may duplicate side effects.
+- Response post failure after MCP execution can leave caller uncertainty; response POST retry is not MCP operation replay.
 - Notification acknowledgment confirms successful write, not completed MCP processing.
+- STDIO restart uses 100ms initial backoff, 5s maximum, and resets after 30s stable runtime. Exit policy requests parent shutdown.
+- Proxy health checks recover on a later successful periodic check; the default interval is 60s.
 
-## Completed repository work
-
-- PR #1: real Streamable HTTP observation integration test merged.
-- PR #2: HTTP session lifecycle reset merged.
-- PR #3: mTLS client certificate observability merged; focused tests/vet and Linux CI passed.
-- PR #4: Linux CI pull request checks, full vet, and race tests merged.
-
-## Health and Metrics review notes
+## Health, Metrics, and Recovery review notes
 
 - `/health` exposes passive diagnostic component snapshots; `/healthz` reports liveness; `/readyz` and the OTel readiness gauge use ReadinessGates, OAuth discovery, and MCP startup probe state. Diagnostic component status is not automatically aggregated into readiness.
-- Polling metrics cover commands polled/enqueued, cycles, latency, errors, drops, command age, last-success timestamp, queue capacity, and queue length.
-- Dispatcher and Delivery Health Snapshots expose more failure/retry detail than the specific OTel metric files inspected.
-- Proxy metrics expose last-check and last-success timestamps, but no explicit stale-age metric was found.
-- MCP Protocol Observation provides passive lifecycle/protocol evidence; dedicated OTel metrics were not found in the inspected files.
+- Poller retries with bounded exponential backoff (default 200ms–10s) and honors Retry-After. Queue saturation causes it to wait for capacity.
+- QueueListener uses inline fallback when Worker Pool Submit fails. No local durable replay was found after a subsequent processor failure.
+- STDIO child loss is detected through process exit and pipe failures. Restart policy replaces the child with a new generation and resets protocol/session evidence. Current STDIO child state is not a Readiness Gate in the inspected wiring.
+- Proxy checks run immediately and periodically (default 60s), with unhealthy-to-healthy recovery on a later successful check.
+- Unexpected Health Listener Serve errors are logged; no readiness update or dedicated listener-health component was found in the inspected path.
 
-“Not found” means not found in inspected files, not proof of absence across all packages, exporters, or external monitoring. Production alert rules were not verified.
+## Evidence and limitations
+
+Inspected source paths and detailed findings are recorded in the Notion checkpoint and Dropbox CURRENT document. “Not found” means not found in inspected files, not proof of absence across all packages, exporters, or external monitoring. No production alert rules, production service internals, or fault-injection runtime tests were verified.
 
 ## Prioritized pending work
 
@@ -69,7 +70,7 @@ The review is read-only. Source inspection has covered health-listener cleanup, 
 7. Add or propose focused tests for accepted-then-dropped Response POST, duplicate response/request ID behavior, notification write ambiguity, and truncated Poll response/no-partial-enqueue/redelivery. Confirm server contract before encoding expected production behavior.
 
 ### P3 — Failure Detection and Recovery Coverage
-8. Review Poller failure/stall, prolonged queue backpressure, dispatcher worker failure, response delivery failure after MCP execution, MCP child restart/session reset, proxy failure/recovery, and health listener failure while runtime remains active.
+8. Review Poller failure/stall, prolonged queue backpressure, dispatcher worker failure, response delivery failure after MCP execution, MCP child restart/session reset, proxy failure/recovery, and health listener failure while runtime remains active. **Source review completed; findings FR-REC-01 through FR-REC-03 recorded.**
 
 ### P4 — Lower-confidence hardening candidate
 9. Reassess the Doctor health-listener close/remove socket race after higher-priority items. Keep it unconfirmed unless reproducible evidence demonstrates impact.
@@ -80,16 +81,15 @@ The review is read-only. Source inspection has covered health-listener cleanup, 
 - Target Codespaces spend is **$0**. Do not enable paid billing or incur paid usage without separate explicit approval.
 - Keep the reliability review read-only until a specific implementation scope is separately approved.
 - Preserve the four pre-existing modifications in the verify worktree. Do not reset, stash, checkout, rebase, or overwrite them.
-- This documentation branch contains checkpoint/navigation material only. It does not modify application source or the review branch.
+- No application source changes, new PRs, merges, runtime changes, or architecture changes are authorized by this checkpoint.
 
 ## Next actions
 
-1. Verify current official Codespaces quota/pricing and account billing guardrails.
+1. Verify official GitHub Codespaces free quota/pricing and account billing guardrails.
 2. Verify a reproducible Go 1.27.4 toolchain before preparing Dev Container configuration.
 3. Confirm whether a connected GitHub action can provision a Codespace safely; otherwise provide user-operated UI steps.
-4. Continue Failure Detection and Recovery Coverage review.
-5. Verify production service semantics for response idempotency and command redelivery after truncated Poll responses.
-6. Update findings only from authoritative evidence.
+4. Verify production service semantics for response idempotency and command redelivery after truncated Poll responses.
+5. Update findings only from authoritative evidence.
 
 ## Governance
 
