@@ -120,6 +120,29 @@ func TestProtocolObservationLifecycle(t *testing.T) {
 	observationInitialize(t, o, replacement)
 }
 
+func TestProtocolObservationChildLifecycleResetsHTTPSession(t *testing.T) {
+	t.Parallel()
+
+	o, generation := newObservationFixture(t)
+	o.httpSessionID = "old-session"
+	o.details.HTTPSession = &healthstate.MCPHTTPSession{State: "continued"}
+	oldEpoch := o.httpSessionEpoch
+
+	replacement := o.beginChild()
+	require.NotEqual(t, generation, replacement)
+	require.Empty(t, o.httpSessionID)
+	require.Nil(t, observationDetails(o).HTTPSession)
+	require.Greater(t, o.httpSessionEpoch, oldEpoch)
+
+	o.httpSessionID = "replacement-session"
+	o.details.HTTPSession = &healthstate.MCPHTTPSession{State: "continued"}
+	closedEpoch := o.httpSessionEpoch
+	o.childClosed(replacement, "child_exited")
+	require.Empty(t, o.httpSessionID)
+	require.Nil(t, observationDetails(o).HTTPSession)
+	require.Greater(t, o.httpSessionEpoch, closedEpoch)
+}
+
 func TestProtocolObservationCatalogTraversal(t *testing.T) {
 	t.Parallel()
 

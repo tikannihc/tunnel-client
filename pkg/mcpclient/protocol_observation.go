@@ -54,8 +54,8 @@ type ProtocolObservation struct {
 	nextCursor             [sha256.Size]byte
 	hasNextCursor          bool
 	seenCursors            map[[sha256.Size]byte]struct{}
-	httpSessionID           string
-	httpSessionEpoch        uint64
+	httpSessionID          string
+	httpSessionEpoch       uint64
 }
 
 type protocolObservationToken struct {
@@ -173,6 +173,7 @@ func (o *ProtocolObservation) beginChild() string {
 	defer o.mu.Unlock()
 	o.details.ChildGeneration = generation
 	o.details.ChildState = "starting"
+	o.resetHTTPSessionLocked()
 	o.details.InitializeEpoch = 0
 	o.details.ServerDiscoverEpoch = 0
 	o.details.Initialize = healthstate.MCPInitialize{}
@@ -206,6 +207,7 @@ func (o *ProtocolObservation) childClosed(generation, reason string) {
 		return
 	}
 	o.details.ChildState = "closed"
+	o.resetHTTPSessionLocked()
 	o.details.Initialize = healthstate.MCPInitialize{}
 	o.details.ServerDiscover = nil
 	o.resetCatalogLocked()
@@ -225,6 +227,14 @@ func (o *ProtocolObservation) generation() string {
 func (o *ProtocolObservation) timestampLocked() *time.Time {
 	at := o.now().UTC()
 	return &at
+}
+
+// resetHTTPSessionLocked invalidates all HTTP session evidence at a child
+// lifecycle boundary so a replacement child cannot inherit the prior session.
+func (o *ProtocolObservation) resetHTTPSessionLocked() {
+	o.httpSessionID = ""
+	o.httpSessionEpoch++
+	o.details.HTTPSession = nil
 }
 
 func (o *ProtocolObservation) resetCatalogLocked() {
@@ -281,6 +291,7 @@ func (o *ProtocolObservation) requestWritten(generation string, req *jsonrpc.Req
 		return protocolObservationToken{
 			generation: generation, epoch: o.details.InitializeEpoch,
 			serverDiscoverEpoch: o.details.ServerDiscoverEpoch, method: req.Method,
+			sessionEpoch: o.httpSessionEpoch,
 		}
 	}
 	if req.Method == "server/discover" {
@@ -324,7 +335,7 @@ func (o *ProtocolObservation) requestWritten(generation string, req *jsonrpc.Req
 	token := protocolObservationToken{
 		generation: generation, epoch: o.details.InitializeEpoch,
 		serverDiscoverEpoch: o.details.ServerDiscoverEpoch, revision: o.catalogRevision,
-		method: req.Method, protocolVersion: protocolVersion,
+		method: req.Method, protocolVersion: protocolVersion, sessionEpoch: o.httpSessionEpoch,
 	}
 	if !valid {
 		o.invalidateCatalogLocked("invalid_tools_cursor", limited)
