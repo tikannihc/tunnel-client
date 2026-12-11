@@ -2,6 +2,7 @@ package mcpclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -44,7 +45,7 @@ func (t *observedHTTPForwardingTransport) Connect(ctx context.Context) (Forwardi
 	}
 	return &observedHTTPForwardingConnection{
 		base: conn, observation: t.observation, generation: t.generation,
-		writeDone: make(chan struct{}),
+		pending: make(map[jsonrpc.ID]*httpObservationPending),
 	}, nil
 }
 
@@ -61,17 +62,19 @@ func (t *observedHTTPForwardingTransport) TerminateSession(
 	return status, responseHeaders, err
 }
 
+type httpObservationPending struct {
+	done    chan struct{}
+	token   protocolObservationToken
+	writeOK bool
+}
+
 type observedHTTPForwardingConnection struct {
 	base        ForwardingConnection
 	observation *ProtocolObservation
 	generation  string
 
-	mu        sync.Mutex
-	writeDone chan struct{}
-	token     protocolObservationToken
-	requestID jsonrpc.ID
-	writeOK   bool
-	writeOnce sync.Once
+	mu      sync.Mutex
+	pending map[jsonrpc.ID]*httpObservationPending
 }
 
 func (c *observedHTTPForwardingConnection) Write(
@@ -79,26 +82,34 @@ func (c *observedHTTPForwardingConnection) Write(
 	headers http.Header,
 	message jsonrpc.Message,
 ) (ForwardingWriteResult, error) {
+	request, isRequest := message.(*jsonrpc.Request)
+	var pending *httpObservationPending
+	if isRequest && request != nil && request.ID.IsValid() {
+		pending = &httpObservationPending{done: make(chan struct{})}
+		c.mu.Lock()
+		c.pending[request.ID] = pending
+		c.mu.Unlock()
+	}
+
 	result, err := c.base.Write(ctx, headers, message)
-	request, ok := message.(*jsonrpc.Request)
 	accepted := err == nil && result.PreservedError == nil &&
 		(result.StatusCode == 0 || result.StatusCode >= http.StatusOK && result.StatusCode < http.StatusMultipleChoices)
-	c.mu.Lock()
-	if ok && request != nil && request.ID.IsValid() && accepted {
-		sessionEpoch, sessionOK := c.observation.observeHTTPSessionHeaders(c.generation, headers, result.ResponseHeaders)
-		if sessionOK {
-			c.requestID = request.ID
-			c.token = c.observation.requestWritten(c.generation, request, "")
-			c.token.sessionEpoch = sessionEpoch
-			c.writeOK = true
+	if pending != nil {
+		if accepted {
+			sessionEpoch, sessionOK := c.observation.observeHTTPSessionHeaders(c.generation, headers, result.ResponseHeaders)
+			if sessionOK {
+				pending.token = c.observation.requestWritten(c.generation, request, httpObservationProtocolVersion(request))
+				pending.token.sessionEpoch = sessionEpoch
+				pending.writeOK = true
+			}
 		}
+		c.mu.Lock()
+		if !accepted && c.pending[request.ID] == pending {
+			delete(c.pending, request.ID)
+		}
+		c.mu.Unlock()
+		close(pending.done)
 	}
-	c.mu.Unlock()
-	c.writeOnce.Do(func() {
-		if c.writeDone != nil {
-			close(c.writeDone)
-		}
-	})
 	return result, err
 }
 
@@ -107,24 +118,43 @@ func (c *observedHTTPForwardingConnection) Read(ctx context.Context) (jsonrpc.Me
 	if err != nil || msg == nil {
 		return msg, err
 	}
-	if c.writeDone != nil {
-		select {
-		case <-c.writeDone:
-		case <-ctx.Done():
-			return msg, nil
-		}
-	}
 	response, ok := msg.(*jsonrpc.Response)
-	if !ok || response == nil {
+	if !ok || response == nil || !response.ID.IsValid() {
 		return msg, nil
 	}
 	c.mu.Lock()
-	token, requestID, writeOK := c.token, c.requestID, c.writeOK
+	pending := c.pending[response.ID]
+	if pending != nil {
+		delete(c.pending, response.ID)
+	}
 	c.mu.Unlock()
-	if writeOK && response.ID.IsValid() && response.ID == requestID {
-		c.observation.response(token, response)
+	if pending == nil {
+		return msg, nil
+	}
+	select {
+	case <-pending.done:
+	case <-ctx.Done():
+		return msg, nil
+	}
+	if pending.writeOK {
+		c.observation.response(pending.token, response)
 	}
 	return msg, nil
+}
+
+func httpObservationProtocolVersion(request *jsonrpc.Request) string {
+	if request == nil || len(request.Params) == 0 || len(request.Params) > maxObservationParamsBytes {
+		return ""
+	}
+	var params struct {
+		Meta struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(request.Params, &params); err != nil {
+		return ""
+	}
+	return params.Meta.ProtocolVersion
 }
 
 func (c *observedHTTPForwardingConnection) Close() error {
