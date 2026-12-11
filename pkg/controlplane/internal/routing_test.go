@@ -1010,3 +1010,66 @@ func TestPollRoutingCommandReceiptLogsOnlyBoundedDeliveryMetadata(t *testing.T) 
 		})
 	}
 }
+
+
+func TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands(t *testing.T) {
+	t.Parallel()
+
+	const (
+		routeToken = "route-after-write"
+		tunnelID   = "tunnel"
+	)
+	var requests atomic.Int32
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			require.Empty(t, r.Header.Get(routingTestTokenHeader))
+			w.Header().Set(routingTestTokenHeader, routeToken)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":{"code":"wrong_cluster","policy_revision":1}}`)
+		case 2:
+			require.Equal(t, routeToken, r.Header.Get(routingTestTokenHeader))
+			hijacker, ok := w.(http.Hijacker)
+			require.True(t, ok, "test server must support hijacking")
+			conn, _, err := hijacker.Hijack()
+			require.NoError(t, err)
+			require.NoError(t, conn.Close())
+		case 3:
+			require.Equal(t, routeToken, r.Header.Get(routingTestTokenHeader))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"commands":[{"command_type":"jsonrpc","request_id":"request-recovered","shard_token":"shard-recovered","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"initialize"},"created_at":"2025-10-29T23:08:09Z","meta":{}}]}`)
+		default:
+			t.Errorf("unexpected extra poll request")
+			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		}
+	}))
+
+	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
+		BaseURL:     mustParseURL(t, server.URL),
+		TunnelID:    types.TunnelID(tunnelID),
+		APIKey:      "fixture-api-key",
+		PollTimeout: time.Second,
+	}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+	require.NoError(t, err)
+
+	// Learn a route first, then drop the connection only after the server has
+	// received the complete second request but before it can send response headers.
+	_, _, err = client.Poll(context.Background(), 1)
+	require.Error(t, err, "the routing correction is surfaced for retry")
+	assertRoutingState(t, client, routeToken, new(uint64(1)))
+
+	commands, _, err := client.Poll(context.Background(), 1)
+	require.Error(t, err, "a post-write transport failure must be surfaced")
+	require.Nil(t, commands, "a request with no response headers cannot yield commands")
+	var transportErr *pollingTransportError
+	require.ErrorAs(t, err, &transportErr)
+	assertRoutingState(t, client, routeToken, new(uint64(1)))
+
+	commands, _, err = client.Poll(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, commands, 1, "the next successful poll must still deliver the command")
+	assert.Equal(t, "request-recovered", commands[0].RequestID().String())
+	assert.Equal(t, 3, int(requests.Load()))
+	assertRoutingState(t, client, routeToken, new(uint64(1)))
+}
