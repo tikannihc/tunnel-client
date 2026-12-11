@@ -497,6 +497,15 @@ endpoints must still match the selected residency.
     invalid PEM, and mismatched key/cert pairs fail startup and `doctor`.
   - The runtime API key is still required; mTLS only adds TLS client-certificate
     presentation to the control-plane HTTPS connection.
+  - `tunnel-client doctor` reports the loaded client certificate's validity
+    period for the Control Plane and configured MCP channels. Certificates that
+    are not yet valid or have expired produce a failing check; certificates
+    expiring within 30 days produce a warning without failing the overall
+    preflight. The report includes UTC `not_before` and `not_after` timestamps,
+    but never certificate or private-key contents.
+  - Certificate files are loaded at startup. After replacing a certificate,
+    restart `tunnel-client` for the new identity to take effect; `doctor` does
+    not reload certificates or perform automatic rotation.
 - **HTTP proxy (optional)**
   - Flag: `--control-plane.http-proxy=<url|env:VAR>`
   - Env: `CONTROL_PLANE_HTTP_PROXY`
@@ -862,6 +871,10 @@ routing, streaming, OAuth discovery, and common setup pitfalls, see
     `client-key`.
   - Note: mTLS applies only to `http-streamable`; stdio has no TLS hop and
     channel-qualified mTLS on a non-HTTP binding is rejected.
+  - `tunnel-client doctor` also checks configured MCP client certificates.
+    Expired or not-yet-valid certificates fail the preflight; certificates
+    expiring within 30 days are warnings. Replacing certificate files requires
+    restarting the runtime because certificates are loaded at startup.
 - **Static MCP headers (optional)**
   - Flag (repeatable): `--mcp.extra-headers "Key: Value"`
   - Env: `MCP_EXTRA_HEADERS="Key: Value, Key2: Value2"`
