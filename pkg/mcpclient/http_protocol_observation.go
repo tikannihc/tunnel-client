@@ -44,6 +44,7 @@ func (t *observedHTTPForwardingTransport) Connect(ctx context.Context) (Forwardi
 	}
 	return &observedHTTPForwardingConnection{
 		base: conn, observation: t.observation, generation: t.generation,
+		writeDone: make(chan struct{}),
 	}, nil
 }
 
