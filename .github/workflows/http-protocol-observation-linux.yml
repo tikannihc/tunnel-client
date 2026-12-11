@@ -6,7 +6,7 @@ on:
       - work/http-protocol-observation-v0.0.22
   push:
     branches:
-      - work/http-protocol-observation-v0.0.22
+      - work/**
   workflow_dispatch:
 
 permissions:
