@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/openai/tunnel-client/pkg/healthstate"
+	"github.com/openai/tunnel-client/pkg/mcpclient/internal"
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 )
 
@@ -39,9 +42,9 @@ func (t *httpObservationTestTransport) TerminateSession(context.Context, http.He
 }
 
 type httpObservationTestConnection struct {
-	mu       sync.Mutex
-	response jsonrpc.Message
-	written  jsonrpc.Message
+	mu              sync.Mutex
+	response        jsonrpc.Message
+	written         jsonrpc.Message
 	responseHeaders http.Header
 }
 
@@ -163,7 +166,6 @@ func TestHTTPProtocolObservationSessionTerminationFailure(t *testing.T) {
 	require.Equal(t, "session_termination_failed", snapshot.ReasonCode)
 }
 
-
 func TestHTTPProtocolObservationToolsListAcrossLogicalConnections(t *testing.T) {
 	t.Parallel()
 
@@ -201,7 +203,6 @@ func TestHTTPProtocolObservationToolsListAcrossLogicalConnections(t *testing.T) 
 	require.Equal(t, []string{"echo"}, details.ToolsList.ToolNames)
 }
 
-
 func TestHTTPProtocolObservationTracksSessionContinuityWithoutExposingID(t *testing.T) {
 	t.Parallel()
 
@@ -210,7 +211,7 @@ func TestHTTPProtocolObservationTracksSessionContinuityWithoutExposingID(t *test
 	toolsID, err := jsonrpc.MakeID("tools-session")
 	require.NoError(t, err)
 	initializeConn := &httpObservationTestConnection{
-		response: &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
+		response:        &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
 		responseHeaders: http.Header{HeaderSessionID: []string{"session-secret-value"}},
 	}
 	toolsConn := &httpObservationTestConnection{
@@ -247,7 +248,7 @@ func TestHTTPProtocolObservationRejectsMismatchedSessionHeaders(t *testing.T) {
 	initializeID, err := jsonrpc.MakeID("initialize-session-mismatch")
 	require.NoError(t, err)
 	conn := &httpObservationTestConnection{
-		response: &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
+		response:        &jsonrpc.Response{ID: initializeID, Result: []byte(observedInitializeFixture)},
 		responseHeaders: http.Header{HeaderSessionID: []string{"response-session"}},
 	}
 	base := &httpObservationTestTransport{conns: []*httpObservationTestConnection{conn}}
@@ -262,7 +263,6 @@ func TestHTTPProtocolObservationRejectsMismatchedSessionHeaders(t *testing.T) {
 	require.False(t, observationDetails(observation).Initialize.OK)
 	require.Equal(t, "mismatch", observationDetails(observation).HTTPSession.State)
 }
-
 
 type httpObservationMuxConnection struct {
 	responses chan jsonrpc.Message
@@ -369,4 +369,63 @@ func TestHTTPProtocolObservationCorrelatesInterleavedResponsesByRequestID(t *tes
 	second, err := forwardingConn.Read(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, callID, second.(*jsonrpc.Response).ID)
+}
+
+func TestHTTPProtocolObservationRealStreamableHTTP(t *testing.T) {
+	t.Parallel()
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "observation-http-test", Version: "1"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "echo", Description: "test tool"}, func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, nil))
+	t.Cleanup(httpServer.Close)
+
+	endpoint := mustParseURL(t, httpServer.URL)
+	httpClient := &http.Client{Transport: internal.NewForwardingRoundTripper(httpServer.Client().Transport, endpoint)}
+	sdkTransport := &mcp.StreamableClientTransport{
+		Endpoint:             httpServer.URL,
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}
+	observation := NewProtocolObservation(&runtimeconfig.MCPConfig{TransportKind: runtimeconfig.MCPTransportHTTPStreamable}, nil)
+	transport := ObserveHTTPStreamableForwardingTransport(NewForwardingTransport(sdkTransport), observation)
+
+	initializeID, err := jsonrpc.MakeID("real-http-initialize")
+	require.NoError(t, err)
+	initializeParams := json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"observation-test","version":"1"}}`)
+	initializeConn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	initializeWrite, err := initializeConn.Write(context.Background(), nil, &jsonrpc.Request{
+		ID: initializeID, Method: "initialize", Params: initializeParams,
+	})
+	require.NoError(t, err)
+	initializeResponse, err := initializeConn.Read(context.Background())
+	require.NoError(t, err)
+	require.IsType(t, (*jsonrpc.Response)(nil), initializeResponse)
+	sessionID := initializeWrite.ResponseHeaders.Get(HeaderSessionID)
+	require.NotEmpty(t, sessionID, "stateful Streamable HTTP initialize must return a session ID")
+
+	toolsID, err := jsonrpc.MakeID("real-http-tools-list")
+	require.NoError(t, err)
+	_, err = initializeConn.Write(context.Background(), http.Header{HeaderSessionID: []string{sessionID}}, &jsonrpc.Request{
+		ID: toolsID, Method: "tools/list", Params: json.RawMessage(`{}`),
+	})
+	require.NoError(t, err)
+	toolsResponse, err := initializeConn.Read(context.Background())
+	require.NoError(t, err)
+	require.IsType(t, (*jsonrpc.Response)(nil), toolsResponse)
+	require.NoError(t, initializeConn.Close())
+
+	snapshot := observation.Snapshot(time.Now())
+	require.Equal(t, healthstate.StatusOK, snapshot.Status)
+	details := snapshot.Details.(healthstate.MCPDetails)
+	require.True(t, details.Initialize.OK, "initialize observation must be captured from the real HTTP response")
+	require.True(t, details.ToolsList.OK, "tools/list observation must be captured from the real HTTP response")
+	require.True(t, details.ToolsList.Complete)
+	require.Equal(t, []string{"echo"}, details.ToolsList.ToolNames)
+	require.NotNil(t, details.HTTPSession)
+	require.Equal(t, "continued", details.HTTPSession.State)
 }
