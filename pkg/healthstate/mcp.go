@@ -16,6 +16,7 @@ type MCPDetails struct {
 	ServerDiscover      *MCPServerDiscover `json:"server_discover,omitempty"`
 	ToolsList           MCPToolsList       `json:"tools_list"`
 	StartupProbe        *MCPStartupProbe   `json:"startup_probe,omitempty"`
+	HTTPSession         *MCPHTTPSession     `json:"http_session,omitempty"`
 }
 
 func (MCPDetails) healthDetails() {}
@@ -62,4 +63,14 @@ type MCPToolsList struct {
 type MCPStartupProbe struct {
 	State      string     `json:"state"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
+}
+
+
+// MCPHTTPSession reports bounded session continuity evidence without exposing
+// the upstream session identifier.
+type MCPHTTPSession struct {
+	State               string     `json:"state"`
+	RequestIDPresent    bool       `json:"request_id_present"`
+	ResponseIDPresent   bool       `json:"response_id_present"`
+	ObservedAt          *time.Time `json:"observed_at,omitempty"`
 }
