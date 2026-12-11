@@ -143,7 +143,7 @@ func TestHTTPProtocolObservationSessionTermination(t *testing.T) {
 	status, _, err := terminator.TerminateSession(context.Background(), make(http.Header))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusNoContent, status)
-	require.Equal(t, "closed", observation.Snapshot(timeNowForHTTPObservationTest()).State)
+	require.Equal(t, "closed", observation.Snapshot(time.Now()).State)
 	require.False(t, observationDetails(observation).Initialize.OK)
 }
 
@@ -156,7 +156,7 @@ func TestHTTPProtocolObservationSessionTerminationFailure(t *testing.T) {
 	require.True(t, ok)
 	_, _, err := terminator.TerminateSession(context.Background(), make(http.Header))
 	require.NoError(t, err)
-	snapshot := observation.Snapshot(timeNowForHTTPObservationTest())
+	snapshot := observation.Snapshot(time.Now())
 	require.Equal(t, healthstate.StatusDegraded, snapshot.Status)
 	require.Equal(t, "session_termination_failed", snapshot.ReasonCode)
 }
