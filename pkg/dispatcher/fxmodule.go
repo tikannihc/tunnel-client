@@ -215,6 +215,8 @@ func newProcessorChannelBindings(p processorChannelBindingsParams) (map[types.Ch
 				if canonical == types.DefaultChannel {
 					transport = mcpclient.ObserveStdioForwardingTransport(transport, p.ProtocolObservation)
 				}
+			} else if canonical == types.DefaultChannel && binding.TransportKind == runtimeconfig.MCPTransportHTTPStreamable {
+				transport = mcpclient.ObserveHTTPStreamableForwardingTransport(transport, p.ProtocolObservation)
 			} else if canonical == types.ChannelHarpoon {
 				transport = mcpclient.NewSerializedForwardingTransport(transport)
 			}
