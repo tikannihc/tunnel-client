@@ -80,3 +80,21 @@ Next: restore a reachable test runtime or use an authorized CI path, then run:
 Expected focused-test behavior: first Poll receives the 409 correction; second Poll returns `pollingTransportError` after the server has handled exactly two requests; third explicit Poll receives the recovery command. Do not claim the test passed until its actual output is captured.
 
 After focused PASS, run the full package tests, `go vet`, and race test as separately recorded checks. No PR or merge has been created.
+
+
+## Focused test result — PASS (2026-12-11)
+
+Executed in the isolated local worktree `$HOME/projects/tunnel-client-poll-test` at detached HEAD `8c479e3`:
+
+```text
+=== RUN   TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands
+=== PAUSE TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands
+=== CONT  TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands
+--- PASS: TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoCommands (0.00s)
+PASS
+ok      github.com/openai/tunnel-client/pkg/controlplane/internal       0.031s
+```
+
+This is a real focused-test PASS, not a “no tests to run” result. The test was found and executed. The original observation worktree `tunnel-client-observation-verify` was not checked out or overwritten; its four modified files remain outside this test worktree.
+
+**Current verification status:** focused test PASS; full test suite, `go vet`, and race suite NOT YET RUN. No PR or merge. Continue with package/full tests and record each result separately.
