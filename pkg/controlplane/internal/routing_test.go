@@ -1026,6 +1026,7 @@ func TestPollRoutingTransportFailureAfterRequestWritePreservesRouteAndReturnsNoC
 			require.Empty(t, r.Header.Get(routingTestTokenHeader))
 			w.Header().Set(routingTestTokenHeader, routeToken)
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusConflict)
 			_, _ = io.WriteString(w, `{"error":{"code":"wrong_cluster","policy_revision":1}}`)
 		case 2:
