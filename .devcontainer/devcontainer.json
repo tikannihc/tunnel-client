@@ -1,0 +1,7 @@
+{
+  "name": "tunnel-client reliability review",
+  "remoteEnv": {
+    "PATH": "/usr/local/go/bin:${containerEnv:PATH}"
+  },
+  "postCreateCommand": "bash .devcontainer/install-go.sh"
+}
