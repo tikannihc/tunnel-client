@@ -9,6 +9,8 @@
 ## Canonical locations
 
 - **Notion index:** [tunnel-client Reliability Review Checkpoint](https://app.notion.com/p/4334d9727ee3816694aced551df56b10)
+- **Notion end-to-end runtime/gate map:** [Termux MCP End-to-End Runtime & Gate Map](https://app.notion.com/p/4354d9727ee381e3b292ea07578c6576)
+- **Notion cross-chat operating rules:** [Agent Operating Guide](https://app.notion.com/p/4174d9727ee381b99c3cd16ca39c3bc0)
 - **Dropbox checkpoint / handoff folder:** [05_Session_Bridges/tunnel-client](https://www.dropbox.com/home/Hybrid-Workspace/05_Session_Bridges/tunnel-client)
 - **Dropbox review evidence folder:** [04_Reviews/tunnel-client](https://www.dropbox.com/home/Hybrid-Workspace/04_Reviews/tunnel-client)
 - **Dropbox CURRENT checkpoint:** [CURRENT — tunnel-client Reliability Review Checkpoint R0.1](https://www.dropbox.com/scl/fi/19ieb4j0qt2e15a321mfx/CURRENT-tunnel-client-Reliability-Review-Checkpoint-R0.1.paper?rlkey=ayusjbdxjj0wv7geklbqznblu&dl=0)
@@ -95,3 +97,33 @@ Inspected source paths and detailed findings are recorded in the Notion checkpoi
 ## Governance
 
 Notion is the long-term knowledge/governance layer, Dropbox stores handoffs and review evidence, and GitHub stores repository-adjacent documentation and code. None of these knowledge artifacts is a runtime source of truth.
+
+## Cross-chat reading protocol — Tunnel MCP and connectivity work
+
+This section is the entry path for a new ChatGPT conversation or agent working on Tunnel MCP, Termux MCP, the ChatGPT MCP connector, Secure MCP Tunnel, tunnel-client, SSE/session behavior, polling, response delivery, or connectivity. It is an index and reading order, not a replacement for the linked canonical records.
+
+### Required reading order
+
+1. **Working agreement and Agent Operations:** Read the [Notion Agent Operating Guide](https://app.notion.com/p/4174d9727ee381b99c3cd16ca39c3bc0), especially Sections 3.2 (Cross-Chat and Workstream Initialization), 3.4 (Tool & Knowledge Map), 3.10 (Cross-Chat Continuity), and 3.13 (Cross-Project Agent Operations & Session Handoff). Section 3.13 is a user-agreed design direction; it is not implementation authorization.
+2. **End-to-end topology and gates:** Read the [Termux MCP End-to-End Runtime & Gate Map](https://app.notion.com/p/4354d9727ee381e3b292ea07578c6576). Start with its executive status and system map; then inspect the relevant gate and evidence sections. Sections 25–27 record cross-source reconciliation, review-branch freshness, and Control Plane delivery semantics as of 2026-12-14.
+3. **Tunnel-client reliability findings:** Read the [Notion Reliability Review Checkpoint](https://app.notion.com/p/4334d9727ee3816694aced551df56b10) for detailed findings, evidence, limitations, and open production dependencies. The client-side review is complete with open production dependencies; FR-RSP-01 and FR-POLL-01 remain OPEN.
+4. **Repository source and tests:** Use the review branch `work/http-protocol-observation-v0.0.22` for current source review and the documentation branch `docs/reliability-checkpoint-r0.1` for this README. Verify the live branch tip and exact file revision before making claims or edits. The README is not a substitute for inspecting implementation or tests when the task depends on them.
+5. **Task-specific Notion records:** For local Termux MCP or connector-path behavior, consult the [Termux Native MCP Public Tunnel Connectivity Test Record](https://app.notion.com/p/4324d9727ee381f5931cfb63d51edb41). For the connector SSE 429 incident, consult the [MCP Tunnel Connector SSE Probe 429 Incident Handoff](https://app.notion.com/p/4344d9727ee3816085bff0cebf545abc). Read MCP Service Hub security, compatibility, or integration records only when the task actually concerns that separate service.
+
+### Mandatory reconciliation rules
+
+- Distinguish the OpenAI Secure MCP Tunnel path from historical public-ngrok tests; evidence from one path does not establish the behavior of the other.
+- Distinguish local Termux MCP session expiry, downstream MCP Streamable HTTP/SSE behavior, tunnel-client Poll/Response delivery, and hosted Control Plane behavior. They are separate boundaries.
+- SSE stream reconnection/resumption is not equivalent to creating a new MCP session with `initialize`; Poll/Response retry is not MCP operation replay.
+- Treat Notion as the durable knowledge and governance layer, GitHub as repository source/history, Dropbox as designated evidence/handoff storage, and the live runtime plus live tool catalog as the source for current process/tool state.
+- Reconcile conflicting claims against the exact source revision, timestamps, and evidence. Preserve UNKNOWN or OPEN where the authoritative source is unavailable.
+- Follow the existing approval boundary. Do not restart or terminate processes, delete MCP sessions, change credentials/configuration/permissions/tunnels, deploy, commit, create PRs, or merge unless the exact action is separately authorized. Never expose raw credentials or session headers.
+
+### Current cross-source findings — 2026-12-14
+
+- Current review-branch tip: `43e0542bb7bf35035ff66d11b6a1fc5989d77a58`.
+- The client reads the complete Poll 200 body before decoding; a truncated body does not yield a partial command list for enqueue. Hosted durable redelivery remains unverified.
+- Response POST 200 is accepted; 404 is classified by the client as already fulfilled or unknown and is not retried. Retryable statuses are 408, 429, 502, 503, and 504.
+- An ambiguous notification transport failure after write is not retried to avoid duplicate delivery.
+- These control-plane delivery rules do not create a replacement downstream MCP `initialize` and do not replay a failed MCP operation.
+- **Gate status remains:** G12 OPEN; FR-RSP-01 OPEN; FR-POLL-01 OPEN.
